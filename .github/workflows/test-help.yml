@@ -40,3 +40,12 @@ jobs:
               python "$script" --help
           done
 
+      - name: Run split_polygon_facets.py on example region file
+        run: |
+          mkdir split_polygon_test
+          singularity exec \
+            --bind "$(pwd)":/repo \
+            --pwd /repo/split_polygon_test \
+            flocs.sif \
+            python ../ds9_helpers/split_polygon_facets.py --reg ../tests/data/facets.reg --extra_boundary 0.1
+

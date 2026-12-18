@@ -17,6 +17,7 @@ __pycache__
 /box_images
 /boxes
 *.reg
+!tests/data/*.reg
 *.png
 #python
 *.pyc
