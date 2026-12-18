@@ -1,7 +1,7 @@
 """
 Split a ds9 region file with multiple polygons into separate polygon region files.
 The script also returns a polygon_info.csv containing the center of the polygon and the calibrator source direction with a polygon area
-and an estimate for how many times you can average based on the measurement sets from a 2.5x2.5 degree wide-field (for long-baselines)
+and an estimate for how many times you can average based on the measurement sets from a --fov x --fov degree wide-field (default 2.5, for long-baselines)
 
 Example:
     python split_polygon_facets.py --reg all_facets.reg --h5 merged.h5 --extra_boundary 0.1
@@ -71,26 +71,40 @@ def read_polygons(regionfile):
     return header, polygons
 
 
+def unwrap_ra(vertices):
+    """
+    Make polygon RAs continuous across RA=0/360
+
+    :param vertices: list of (ra, dec) in degrees
+    :return: vertices with RA within 180 degrees of the first vertex
+    """
+    ra_ref = vertices[0][0]
+    return [(ra + 360 * round((ra_ref - ra) / 360), dec) for ra, dec in vertices]
+
+
 def split_polygons_ds9(regionfile, extra_boundary=0.):
     """
     Split polygons
 
     :param regionfile: region file
     :param extra_boundary: adding extra boundary layer
-    :return:
+    :return: written polygon region files
     """
 
     header, polygons = read_polygons(regionfile)
+    poly_files = []
     for n, (coordsys, prefix, vertices) in enumerate(polygons):
-        poly_geo = geometry.Polygon(vertices)
+        poly_geo = geometry.Polygon(unwrap_ra(vertices))
         if extra_boundary != 0.:
             poly_geo = poly_geo.buffer(extra_boundary, resolution=len(vertices), join_style=2)
-        coords = ','.join(str(c) for point in poly_geo.exterior.coords for c in point)
+        coords = ','.join(f'{ra % 360},{dec}' for ra, dec in poly_geo.exterior.coords)
         with open(f'poly_{n}.reg', 'w') as poly_file:
             poly_file.writelines(header)
             if coordsys:
                 poly_file.write(coordsys + '\n')
             poly_file.write(f'{prefix}polygon({coords})\n')
+        poly_files.append(f'poly_{n}.reg')
+    return poly_files
 
 
 def distance(c1, c2):
@@ -106,28 +120,30 @@ def distance(c1, c2):
     return c1.separation(c2).value
 
 
-def point_in_polygon(point, poly_reg):
+def point_in_polygon(point, poly_reg, fov=2.5):
     """
     Is point in polygon region file
 
     :param point: list or tuple with 2D coordinate
     :param poly_reg: polygon region file
-    :return: point in geo, polygon area
+    :param fov: field width in degrees used for the averaging estimate
+    :return: point in geo, polygon size, polygon center, averaging factor
     """
     _, polygons = read_polygons(poly_reg)
-    poly_geo = geometry.Polygon(polygons[0][2])
-    point_geo = geometry.Point(point)
+    vertices = unwrap_ra(polygons[0][2])
+    poly_geo = geometry.Polygon(vertices)
+    point_geo = geometry.Point(unwrap_ra([vertices[0], point])[1])
     if poly_geo.contains(point_geo):
         # Extract coordinates of the bounding box
         bounds = poly_geo.bounds
         min_ra, min_dec, max_ra, max_dec = bounds
-        bbox_cx = (min_ra + max_ra) / 2
+        bbox_cx = ((min_ra + max_ra) / 2) % 360
         bbox_cy = (min_dec + max_dec) / 2
         width = distance([max_ra, min_dec], [min_ra, min_dec])
         height = distance([min_ra, min_dec], [min_ra, max_dec])
 
-        # calculate averaging based on extended area (larger than 2.5) to extend averaging without additional smearing
-        avg = int(max(2.5/max(width, height),0))
+        # calculate averaging based on extended area (larger than fov) to extend averaging without additional smearing
+        avg = max(int(fov / max(width, height)), 1)
 
         print(bbox_cx, bbox_cy, max(width, height), avg)
         return poly_geo.contains(point_geo), max(width, height), [bbox_cx, bbox_cy], avg
@@ -143,6 +159,7 @@ def parse_args():
     parser.add_argument('--reg', help='region file', type=str, required=True)
     parser.add_argument('--h5', help='h5 file to write directions from', type=str, required=True)
     parser.add_argument('--extra_boundary', help='make polygons with extra boundaries', type=float, default=0.0)
+    parser.add_argument('--fov', help='field width (deg) for averaging estimate', type=float, default=2.5)
     return parser.parse_args()
 
 
@@ -154,7 +171,10 @@ def main():
     reg = args.reg
     solutionfile = args.h5
 
-    split_polygons_ds9(regionfile=reg, extra_boundary=0)
+    poly_files = split_polygons_ds9(regionfile=reg, extra_boundary=0)
+    stale = sorted(set(glob('poly_*.reg')) - set(poly_files))
+    if stale:
+        print(f'WARNING: ignoring poly_*.reg files not from {reg}: {", ".join(stale)}')
 
     H = tables.open_file(solutionfile)
     dirs = H.root.sol000.source[:]['dir']
@@ -163,28 +183,40 @@ def main():
 
     # H5parm directions are in radians; only values impossible in radians are taken as degrees
     if np.all(np.abs(dirs[:, 0]) <= 2 * np.pi) and np.all(np.abs(dirs[:, 1]) <= np.pi / 2):
-        dirs = np.degrees(dirs)
+        dirs = np.degrees(dirs.astype(np.float64))
     else:
         print(f'WARNING: directions in {solutionfile} out of radian range, assuming degrees')
+        dirs = dirs.astype(np.float64)
     dirs[:, 0] = np.mod(dirs[:, 0], 360)
 
     f = open('polygon_info.csv', 'w')
     writer = csv.writer(f)
     writer.writerow(['idx', 'dir_name', 'polygon_file', 'dir', 'poly_center', 'size_deg', 'avg'])
+    facet_dirs = {poly_file: [] for poly_file in poly_files}
     for n, dir in enumerate(dirs):
-        for polygonregion_file in glob('poly_*.reg'):
-            point_in_poly, poly_size, poly_center, avg = point_in_polygon(dir, polygonregion_file)
+        matches = []
+        for polygonregion_file in poly_files:
+            point_in_poly, poly_size, poly_center, avg = point_in_polygon(dir, polygonregion_file, fov=args.fov)
             if point_in_poly:
+                matches.append(polygonregion_file)
+                facet_dirs[polygonregion_file].append(make_utf8(dirname[n]))
                 print(n, make_utf8(dirname[n]), polygonregion_file)
                 writer.writerow([n,
                                  make_utf8(dirname[n]),
                                  polygonregion_file,
-                                 '['+str(dir[0])+'deg'+','+str(dir[1])+'deg'+']',
+                                 f'[{round(dir[0], 5)}deg,{round(dir[1], 5)}deg]',
                                  '['+str(round(poly_center[0], 5))+'deg'+','+str(round(poly_center[1], 5))+'deg'+']',
                                  poly_size,
                                  avg])
+        if len(matches) != 1:
+            print(f'WARNING: direction {n} ({make_utf8(dirname[n])}) at {dir} is in {len(matches)} polygons '
+                  f'{matches}')
 
     f.close()
+
+    for poly_file, names in facet_dirs.items():
+        if len(names) != 1:
+            print(f'WARNING: {poly_file} contains {len(names)} directions {names}')
 
     if args.extra_boundary > 0:
         split_polygons_ds9(regionfile=reg, extra_boundary=args.extra_boundary)
