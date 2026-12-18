@@ -9,13 +9,12 @@ Example:
     This example takes a region file 'all_facets.reg' with X-number of polygons and splits into X separate polygon files.
     It loops over the directions from the corresponding h5 solution file with all solution per facet.
 
-IMPORTANT: The script assumes that the polygons and h5 solutions are sorted in the same order and the coordinates
-are in degrees!
 """
 
 from argparse import ArgumentParser
 import csv
 from glob import glob
+import re
 
 from astropy.coordinates import SkyCoord
 import numpy as np
@@ -38,6 +37,40 @@ def make_utf8(inp):
         return inp
 
 
+def read_polygons(regionfile):
+    """
+    Read header lines and polygons from a ds9 region file
+
+    :param regionfile: region file
+    :return: header lines, list of (coordinate system, prefix, vertices) per polygon
+    """
+
+    POLYGON_RE = re.compile(r'polygon\s*\(([^)]*)\)')
+
+    header, polygons = [], []
+    coordsys = None
+    with open(regionfile) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            match = POLYGON_RE.search(line)
+            if match and not line.startswith('#'):
+                prefix = line[:match.start()]
+                if ';' in prefix:
+                    coordsys, prefix = prefix.rsplit(';', 1)
+                coords = [float(c) for c in match.group(1).split(',')]
+                polygons.append((coordsys, prefix, list(zip(coords[0::2], coords[1::2]))))
+            elif line.startswith('#') or line.startswith('global'):
+                if not polygons:
+                    header.append(line + '\n')
+            elif '(' not in line:
+                coordsys = line
+            else:
+                print(f'WARNING: skipping non-polygon region in {regionfile}: {line}')
+    return header, polygons
+
+
 def split_polygons_ds9(regionfile, extra_boundary=0.):
     """
     Split polygons
@@ -47,20 +80,17 @@ def split_polygons_ds9(regionfile, extra_boundary=0.):
     :return:
     """
 
-    regionfile = open(regionfile, 'r')
-    lines = regionfile.readlines()
-    header = lines[0:4]
-    polygons = lines[4:]
-    for n, poly in enumerate(polygons):
-        poly_file = open('poly_' + str(n) + '.reg', 'w')
-        poly_file.writelines(header)
-        polyp = [float(p) for p in poly.replace('polygon(', '').replace(')', '').replace('\n', '').split(',')]
-        poly_geo = geometry.Polygon(tuple(zip(polyp[0::2], polyp[1::2])))
-        if extra_boundary!=0.:
-            poly_geo = poly_geo.buffer(extra_boundary, resolution=len(polyp[0::2]), join_style=2)
-        poly = 'polygon'+str(tuple(item for sublist in poly_geo.exterior.coords[:] for item in sublist))
-        poly_file.writelines(poly)
-    regionfile.close()
+    header, polygons = read_polygons(regionfile)
+    for n, (coordsys, prefix, vertices) in enumerate(polygons):
+        poly_geo = geometry.Polygon(vertices)
+        if extra_boundary != 0.:
+            poly_geo = poly_geo.buffer(extra_boundary, resolution=len(vertices), join_style=2)
+        coords = ','.join(str(c) for point in poly_geo.exterior.coords for c in point)
+        with open(f'poly_{n}.reg', 'w') as poly_file:
+            poly_file.writelines(header)
+            if coordsys:
+                poly_file.write(coordsys + '\n')
+            poly_file.write(f'{prefix}polygon({coords})\n')
 
 
 def distance(c1, c2):
@@ -84,12 +114,8 @@ def point_in_polygon(point, poly_reg):
     :param poly_reg: polygon region file
     :return: point in geo, polygon area
     """
-    polyregion = open(poly_reg, 'r')
-    lines = polyregion.readlines()
-    poly = lines[4]
-    polyregion.close()
-    polyp = [float(p) for p in poly.replace('polygon(', '').replace(')', '').replace('\n', '').split(',')]
-    poly_geo = geometry.Polygon(tuple(zip(polyp[0::2], polyp[1::2])))
+    _, polygons = read_polygons(poly_reg)
+    poly_geo = geometry.Polygon(polygons[0][2])
     point_geo = geometry.Point(point)
     if poly_geo.contains(point_geo):
         # Extract coordinates of the bounding box
