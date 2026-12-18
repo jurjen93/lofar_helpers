@@ -116,7 +116,7 @@ def parse_args():
     parser = ArgumentParser(description='Split multi-facet region file with polygon regions out into multiple region files.')
     parser.add_argument('--reg', help='region file', type=str, required=True)
     parser.add_argument('--h5', help='h5 file to write directions from', type=str, required=True)
-    parser.add_argument('--extra_boundary', help='make polygons with extra boundaries', type=float, default=0.000)
+    parser.add_argument('--extra_boundary', help='make polygons with extra boundaries', type=float, default=0.0)
     return parser.parse_args()
 
 
@@ -135,11 +135,12 @@ def main():
     dirname = H.root.sol000.source[:]['name']
     H.close()
 
-    #TODO: dangerous! Convert to degrees
-    if np.all(np.abs(dirs) < 2 * np.pi):
-        # Converting radians to degrees
+    # H5parm directions are in radians; only values impossible in radians are taken as degrees
+    if np.all(np.abs(dirs[:, 0]) <= 2 * np.pi) and np.all(np.abs(dirs[:, 1]) <= np.pi / 2):
         dirs = np.degrees(dirs)
-        dirs[:,0]=np.mod(dirs[:,0], 360)
+    else:
+        print(f'WARNING: directions in {solutionfile} out of radian range, assuming degrees')
+    dirs[:, 0] = np.mod(dirs[:, 0], 360)
 
     f = open('polygon_info.csv', 'w')
     writer = csv.writer(f)
