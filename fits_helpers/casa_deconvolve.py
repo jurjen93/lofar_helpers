@@ -64,11 +64,7 @@ print('Final beam pa: '+str(final_beam_pa))
 
 for fts in glob(PATH+'/*.fits'):
     print('Smooth '+fts)
-    # b_maj, b_min = calc_conv_beam(imhead(fts, mode='get', hdkey='beammajor')['value'],
-    #                               imhead(fts, mode='get', hdkey='beamminor')['value'],
-    #                               final_beam_major,
-    #                               final_beam_minor)
-    # print('Smooth with '+str(round(b_maj, 3))+' X '+str(round(b_min, 3)))
+
     imsmooth(imagename=fts,
              kernel='gauss',
              major=str(final_beam_major)+'arcsec',
