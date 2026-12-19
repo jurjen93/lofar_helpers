@@ -1,7 +1,11 @@
-python-casacore
 astropy
-scipy
-numpy
-scikit-learn
-tables
+joblib
+matplotlib
 numba
+numpy
+pandas
+pyregion
+python-casacore
+scipy
+shapely
+tables
