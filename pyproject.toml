@@ -4,13 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lofar_helpers"
-version = "2.0.1"
+version = "2.1.0"
 description = "LOFAR helper scripts and tools"
+authors = [{name = "Jurjen de Jong"}]
 dependencies = ["numpy","tables","losoto","shapely","python-casacore","pyregion","astropy","pandas"]
 
 [project.scripts]
 split_polygon_facets = "ds9_helpers.split_polygon_facets:main"
 cut_fits_with_region = "fits_helpers.cut_fits_with_region:main"
+mask_with_region = "fits_helpers.mask_with_region:main"
+get_rms = "fits_helpers.image_utils.get_rms:main"
 concat_with_dummies = "ms_helpers.concat_with_dummies:main"
 remove_flagged_stations = "ms_helpers.remove_flagged_stations:main"
 applycal = "ms_helpers.applycal:main"
@@ -18,4 +21,8 @@ find_closest_h5 = "h5_helpers.find_closest_h5:main"
 cwl_provenance = "pilot_fair_helpers.provenance:main"
 
 [tool.setuptools]
-packages = ["ds9_helpers", "fits_helpers", "h5_helpers", "ms_helpers", "pilot_fair_helpers"]
+packages = ["ds9_helpers", "fits_helpers", "fits_helpers.image_utils", "h5_helpers", "ms_helpers", "pilot_fair_helpers"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,17 +1,40 @@
-"""Make a cutout with a ds9 region file"""
-
-import numpy as np
 from argparse import ArgumentParser
 
-from astropy.io import fits
-import pyregion
+from astropy.nddata import NoOverlapError
 
 try:
-    from crop_nan_boundaries import crop_nan_boundaries
+    from make_cutouts import MakeImages
+    from image_utils.crop_nan_boundaries import get_crop_box
 except ImportError:
-    from .crop_nan_boundaries import crop_nan_boundaries
+    from .make_cutouts import MakeImages
+    from .image_utils.crop_nan_boundaries import get_crop_box
 
 __author__ = "Jurjen de Jong"
+
+
+def cut_fits_with_region(fits_input, region, fits_output):
+    """
+    Cut fits file with a ds9 region file: blank (NaN) pixels outside the region and crop to the region
+
+    :param fits_input: input fits file
+    :param region: ds9 region file
+    :param fits_output: output fits file (can be the same as fits_input)
+    """
+
+    with MakeImages(fits_input) as image:
+        try:
+            image.make_cutout(region=region)
+        except NoOverlapError:
+            raise ValueError(f'Region {region} does not overlap with {fits_input}') from None
+
+    box = get_crop_box(image.data)
+    if box is None:
+        raise ValueError(f'Region {region} does not overlap with {fits_input}')
+    ymin, ymax, xmin, xmax = box
+
+    image.crop(ymin, ymax, xmin, xmax).make_fits(fits_output, tool='cut_fits_with_region')
+
+    print(f"Wrote {fits_output} with shape {image.data.shape}")
 
 
 def parse_args():
@@ -21,7 +44,7 @@ def parse_args():
     """
     parser = ArgumentParser(description='Cut fits file with region file')
     parser.add_argument('fits_input', help='fits input file', type=str)
-    parser.add_argument('--output_name', help='fits output file', type=str)
+    parser.add_argument('--output_name', help='fits output file (default: overwrite input)', type=str)
     parser.add_argument('--region', help='region file', required=True, type=str)
     return parser.parse_args()
 
@@ -29,27 +52,8 @@ def parse_args():
 def main():
     """ Main function"""
     args = parse_args()
-
-    fitsfile = args.fits_input
-    regionfile = args.region
-    outputfits = args.output_name
-    if outputfits is None:
-        outputfits = fitsfile
-
-    hdu = fits.open(fitsfile)
-
-    header = hdu[0].header
-
-    r = pyregion.open(regionfile).as_imagecoord(header=header)
-    mask = r.get_mask(hdu=hdu[0], shape=(header["NAXIS2"], header["NAXIS1"])).astype(int)
-    imagedata = hdu[0].data.reshape(header["NAXIS2"], header["NAXIS1"])
-    imagedata *= mask
-    imagedata[imagedata == 0] = np.nan
-
-    hdu = fits.PrimaryHDU(header=header, data=imagedata)
-    hdu.writeto(outputfits, overwrite=True)
-
-    crop_nan_boundaries(outputfits, outputfits)
+    outputfits = args.fits_input if args.output_name is None else args.output_name
+    cut_fits_with_region(args.fits_input, args.region, outputfits)
 
 
 if __name__ == '__main__':
