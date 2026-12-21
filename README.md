@@ -1,4 +1,4 @@
-<a href="https://doi.org/10.5281/zenodo.18721259"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.18721259.svg" alt="DOI"></a>
+<a href="https://doi.org/10.5281/zenodo.18721258"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.18721258.svg" alt="DOI"></a>
 
 ## LOFAR helper scripts
 
@@ -21,7 +21,6 @@ This gives you the following command line functions:
 - `applycal` -> Perform an applycal with DP3, taking into account corrections for beam directions.
 - `ms_flagger` -> Flag an antenna in a frequency and/or time range of one or more MeasurementSets with DP3.
 - `find_closest_h5` -> Get the h5parm of the nearest direction from a multi-direction h5parm.
-- `cwl_provenance` -> Write git provenance information (repository, commit, version) of a CWL workflow to JSON.
 
 Run any of these with `--help` for their options.
 

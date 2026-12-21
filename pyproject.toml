@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=42", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,8 @@ name = "lofar_helpers"
 version = "2.1.0"
 description = "LOFAR helper scripts and tools"
 authors = [{name = "Jurjen de Jong"}]
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 dependencies = ["numpy","tables","losoto","shapely","python-casacore","pyregion","astropy","pandas"]
 
 [project.scripts]
@@ -21,7 +23,7 @@ ms_flagger = "ms_helpers.ms_flagger:main"
 find_closest_h5 = "h5_helpers.find_closest_h5:main"
 
 [tool.setuptools]
-packages = ["ds9_helpers", "fits_helpers", "fits_helpers.image_utils", "h5_helpers", "ms_helpers", "pilot_fair_helpers"]
+packages = ["ds9_helpers", "fits_helpers", "fits_helpers.image_utils", "h5_helpers", "ms_helpers", "provenance_helpers"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

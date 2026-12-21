@@ -7,7 +7,7 @@ cff-version: 1.2.0
 date-released: '2026-12-21'
 doi: 10.5281/zenodo.18721258
 license:
-- CC-BY-4.0
+- BSD-3-Clause
 message: If you use this software, please cite it using the metadata from this file.
 repository-code: https://github.com/jurjen93/lofar_helpers/tree/v2.1.0
 title: 'jurjen93/lofar_helpers: lofar_helpers'
