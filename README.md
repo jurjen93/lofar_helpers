@@ -19,6 +19,7 @@ This gives you the following command line functions:
 - `concat_with_dummies` -> Concatenate MeasurementSets using dummies for missing frequency bands.
 - `remove_flagged_stations` -> Remove 100% flagged stations from the MeasurementSet.
 - `applycal` -> Perform an applycal with DP3, taking into account corrections for beam directions.
+- `ms_flagger` -> Flag an antenna in a frequency and/or time range of one or more MeasurementSets with DP3.
 - `find_closest_h5` -> Get the h5parm of the nearest direction from a multi-direction h5parm.
 - `cwl_provenance` -> Write git provenance information (repository, commit, version) of a CWL workflow to JSON.
 

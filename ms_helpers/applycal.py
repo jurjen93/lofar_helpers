@@ -9,6 +9,11 @@ from sys import exit
 from os.path import abspath, basename
 from os import cpu_count, getenv
 
+try:
+    from ms_helpers.ms_history import add_ms_history
+except ImportError:
+    from ms_history import add_ms_history
+
 __author__ = "Jurjen de Jong"
 
 
@@ -31,8 +36,13 @@ class ApplyCal:
         self.cmd += ['msin.datacolumn=' + msincol]
         if msout == '.':
             self.cmd += ['msout.datacolumn=' + msoutcol]
-        if bitrate>0:
-            self.cmd += [f'msout.storagemanager=dysco msout.storagemanager.databitrate={bitrate}']
+        if bitrate >= 0:
+            self.cmd += ['msout.storagemanager=dysco', f'msout.storagemanager.databitrate={bitrate}']
+
+        # soltab types that DP3 applycal accepts
+        dp3_types = {'gain', 'fulljones', 'tec', 'delay', 'clock', 'scalargain', 'commonscalargain',
+                     'scalarphase', 'commonscalarphase', 'scalaramplitude', 'commonscalaramplitude',
+                     'phase', 'amplitude', 'rotationangle', 'commonrotationangle', 'rotation', 'rotationmeasure'}
 
         steps = []
 
@@ -46,12 +56,18 @@ class ApplyCal:
             if poldim_num>1:
                 steps.append(f'beam_dir_{n}')
                 with tables.open_file(h5) as T:
-                    dir = (T.root.sol000.source[:]['dir'][0] * 360 / 2 / pi) % 360  # convert to degree
-                    self.cmd += [f'beam_dir_{n}.type=applybeam', f'beam_dir_{n}.direction=[{round(dir[0], 5)}deg,{round(dir[1], 5)}deg]',
+                    ra, dec = T.root.sol000.source[:]['dir'][0] * 180 / pi  # convert to degree
+                    ra %= 360
+                    self.cmd += [f'beam_dir_{n}.type=applybeam', f'beam_dir_{n}.direction=[{round(ra, 5)}deg,{round(dec, 5)}deg]',
                                  f'beam_dir_{n}.updateweights=True']
 
             # fulljones
             if poldim_num==4:
+                with tables.open_file(h5) as T:
+                    skipped = [st for st in T.root.sol000._v_groups.keys() if st not in ('amplitude000', 'phase000')]
+                if skipped:
+                    print(f"WARNING: {basename(h5)} is applied as fulljones (amplitude000 and phase000), "
+                          f"skipping {', '.join(skipped)}")
                 steps.append(f'ac_{n}')
                 self.cmd += [f'ac_{n}.type=applycal',
                              f'ac_{n}.parmdb=' + h5,
@@ -64,7 +80,10 @@ class ApplyCal:
             else:
                 ac_count = 0
                 with tables.open_file(h5) as T:
-                    for corr in T.root.sol000._v_groups.keys():
+                    for corr, st in T.root.sol000._v_groups.items():
+                        if st._v_title not in dp3_types:
+                            print(f"WARNING: skipping {corr} in {basename(h5)}: DP3 cannot apply soltab type '{st._v_title}'")
+                            continue
                         self.cmd += [f'ac{ac_count}_{n}.type=applycal',
                                      f'ac{ac_count}_{n}.parmdb={h5}',
                                      f'ac{ac_count}_{n}.correction={corr}',
@@ -89,16 +108,18 @@ class ApplyCal:
     @staticmethod
     def poldim_num(h5: str = None):
         """
-        Verify if file is fulljones
+        Largest number of polarizations over all soltabs in sol000 (0 if no soltab has a pol axis, 4 for fulljones)
 
         :param h5: h5 file
         """
+        npol = 0
         with tables.open_file(h5) as T:
-            soltab = list(T.root.sol000._v_groups.keys())[0]
-            if 'pol' in T.root.sol000._f_get_child(soltab).val.attrs["AXES"].decode('utf8'):
-                return T.root.sol000._f_get_child(soltab).pol[:].shape[0]
-            else:
-                return 0
+            for st in T.root.sol000._v_groups.values():
+                axes = st.val.attrs["AXES"]
+                axes = axes.decode('utf8') if isinstance(axes, bytes) else axes
+                if 'pol' in axes.split(','):
+                    npol = max(npol, len(st.pol))
+        return npol
 
     def print_cmd(self):
         """Print DP3 command"""
@@ -107,7 +128,7 @@ class ApplyCal:
 
     def run(self):
         """Run DP3 command"""
-        retval = call(' '.join(self.cmd), shell=True)
+        retval = call(self.cmd)
         if retval != 0:
             print('FAILED to run ' + ' '.join(self.cmd) + ': return value is ' + str(retval))
             raise Exception(' '.join(self.cmd))
@@ -118,13 +139,12 @@ def parse_args():
     """Argument parser"""
 
     parser = ArgumentParser(description='Apply calibration solutions by taking into account beam order corrections.')
-    parser.add_argument('--msin', nargs='+', type=str, help='Input MeasurementSet(s)')
-    parser.add_argument('--msout', type=str, default='.', help='Output MeasurementSet')
+    parser.add_argument('--msin', nargs='+', type=str, help='Input MeasurementSet(s)', required=True)
+    parser.add_argument('--msout', type=str, default=None, help="Output MeasurementSet, '.' for in place (default: in place for one MS, applycal_<name> for several)")
     parser.add_argument('--h5', nargs='+', type=str, help='h5parm calibration solution files', required=True)
     parser.add_argument('--colin', type=str, default='DATA', help='Input column name')
     parser.add_argument('--colout', type=str, default="CORRECTED_DATA", help='Output column name')
-    parser.add_argument('--bitrate', type=int, help='Number of bits per float used for columns containing visibilities. '
-                                                    'Can be set to zero to compress weights only.', default=10)
+    parser.add_argument('--bitrate', type=int, help='Dysco bits per float for visibilities; 0 compresses weights only, negative disables dysco', default=10)
     return parser.parse_args()
 
 
@@ -134,14 +154,21 @@ def main():
     args = parse_args()
 
     if len(args.msin) == 1:
-        Ac = ApplyCal(msin=args.msin[0], h5s=args.h5, msincol=args.colin, msoutcol=args.colout, msout=args.msout, bitrate=args.bitrate)
-    elif len(args.h5)==1:
-        for ms in args.msin:
-            Ac = ApplyCal(msin=ms, h5s=args.h5, msincol=args.colin, msoutcol=args.colout, msout='applycal_' + basename(ms), bitrate=args.bitrate)
-    else:
+        msouts = [args.msout or '.']
+    elif len(args.h5) > 1:
         exit("ERROR: cannot give multiple MeasurementSets and multiple h5parms.")
-    Ac.print_cmd()
-    Ac.run()
+    elif args.msout is None:
+        msouts = ['applycal_' + basename(abspath(ms)) for ms in args.msin]
+    elif args.msout == '.':
+        msouts = ['.'] * len(args.msin)
+    else:
+        exit("ERROR: with multiple MeasurementSets, --msout can only be '.' (in place) or left out (applycal_<name>).")
+
+    for ms, msout in zip(args.msin, msouts):
+        Ac = ApplyCal(msin=ms, h5s=args.h5, msincol=args.colin, msoutcol=args.colout, msout=msout, bitrate=args.bitrate)
+        Ac.print_cmd()
+        Ac.run()
+        add_ms_history(ms if msout == '.' else msout, 'applycal')
 
 
 if __name__ == '__main__':

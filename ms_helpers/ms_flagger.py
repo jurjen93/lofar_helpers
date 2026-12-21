@@ -1,6 +1,11 @@
 from argparse import ArgumentParser
 from os import cpu_count, getenv, system
 
+try:
+    from ms_helpers.ms_history import add_ms_history
+except ImportError:
+    from ms_history import add_ms_history
+
 __author__ = "Jurjen de Jong"
 
 
@@ -10,7 +15,7 @@ def parse_args():
 
     :return: parsed arguments
     """
-    parser = ArgumentParser()
+    parser = ArgumentParser(description='Flag an antenna in a frequency and/or time range with DP3; writes flagged_<ms>')
     parser.add_argument('--ms', nargs='+', help='Input ms', required=True)
     parser.add_argument('--freqrange', help='Frequency range in MHz (example: 140-158)')
     parser.add_argument('--timerange', help='Time range in hours from the start (example: 1:30:0-2:30:0)')
@@ -35,10 +40,11 @@ def main():
 
         expr = ''
 
+        msout = f'flagged_{ms.split("/")[-1]}'
         command = ['DP3',
                    'msout.storagemanager=dysco',
                    f'msin={ms}',
-                   f'msout=flagged_{ms.split("/")[-1]}',
+                   f'msout={msout}',
                    'steps=[flag]',
                    'flag.type=preflagger',
                    f'flag.flag1.baseline={args.ant}']
@@ -60,7 +66,10 @@ def main():
         command += [f'numthreads={ncpu}']
 
         print(' '.join(command))
-        system(' '.join(command))
+        if system(' '.join(command)) == 0:
+            add_ms_history(msout, 'ms_flagger')
+        else:
+            print(f'ERROR: DP3 failed for {ms}')
 
 
 if __name__ == '__main__':
