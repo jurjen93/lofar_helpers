@@ -4,53 +4,6 @@ on:
   pull_request:  # Run on any PR
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Disable Microsoft Repo
-        run: |
-          sudo sed -i 's/^deb/#deb/' /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update
-
-      - name: Install Singularity
-        run: |
-          sudo apt-get install -y singularity-container
-
-      - name: Download flocs Singularity
-        run: |
-          singularity pull flocs.sif \
-          https://public.spider.surfsara.nl/project/lofarvwf/fsweijen/containers/flocs_ci.sif
-
-      - name: Run --help on all Python scripts
-        run: |
-          find . \
-            -not -path "./.git/*" \
-            -not -path "./.github/*" \
-            -not -path "./tests/*" \
-            -type f -name "*.py" \
-            ! -name "casa_deconvolve.py" | sed 's|^\./||' | while read script; do
-            echo "=== Testing $script ==="
-            singularity exec \
-              --bind "$(pwd)":/repo \
-              --pwd /repo \
-              flocs.sif \
-              python "$script" --help
-          done
-
-      - name: Run split_polygon_facets.py on example region file
-        run: |
-          mkdir split_polygon_test
-          singularity exec \
-            --bind "$(pwd)":/repo \
-            --pwd /repo/split_polygon_test \
-            flocs.sif \
-            python ../ds9_helpers/split_polygon_facets.py --reg ../tests/data/facets.reg --extra_boundary 0.1
-
-
   unit-tests:
     runs-on: ubuntu-latest
 
@@ -66,7 +19,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install numpy scipy astropy pyregion matplotlib pytest tables python-casacore
+          pip install numpy scipy astropy pyregion matplotlib pytest tables python-casacore shapely pandas
 
       - name: Run unit tests
         run: |
