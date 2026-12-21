@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 from astropy.io import fits
+import tables
 
 from fits_helpers.image_utils.history import history_line
 
@@ -104,3 +105,65 @@ def assert_header(input_header, fout, tool, changed_keys=()):
 @pytest.fixture
 def image_4d(tmp_path):
     return write_image(tmp_path / 'image_4d.fits')
+
+
+SOURCE_DTYPE = [('name', 'S128'), ('dir', '<f4', (2,))]
+SOURCES = np.array([(b'Dir00', [0.10, 1.00]), (b'Dir01', [0.20, 1.05]), (b'Dir02', [6.25, 1.10])], dtype=SOURCE_DTYPE)
+
+
+def axis_values(axis, n, dir_order=None):
+    """
+    Realistic h5parm axis values: times in s, frequencies in Hz, antenna and polarization names
+    """
+
+    if axis == 'dir':
+        return np.array(dir_order, dtype='S128')
+    if axis == 'time':
+        return 4.9e9 + 10. * np.arange(n)
+    if axis == 'freq':
+        return 120e6 + 2e6 * np.arange(n)
+    if axis == 'ant':
+        return np.array([f'ANT{i:02d}' for i in range(n)], dtype='S16')
+    if axis == 'pol':
+        return np.array({1: ['I'], 2: ['XX', 'YY'], 4: ['XX', 'XY', 'YX', 'YY']}[n], dtype='S2')
+    return np.arange(n, dtype=float)
+
+
+def add_soltab(h5, ss, name, axes, shape, dtype, dir_order=None, filters=None):
+    """
+    Add a soltab whose values encode the direction (val = direction number, weight = 100 + direction number)
+    """
+
+    st = h5.create_group(ss, name, title=name.rstrip('0123456789'))
+    for ax, n in zip(axes, shape):
+        h5.create_array(st, ax, axis_values(ax, n, dir_order))
+    for kind, offset in (('val', 0), ('weight', 100)):
+        if 'dir' in axes:
+            dir_axis = axes.index('dir')
+            dir_values = np.array([int(d[-2:]) for d in dir_order], dtype=float) + offset
+            data = np.broadcast_to(np.expand_dims(dir_values, [i for i in range(len(axes)) if i != dir_axis]), shape)
+        else:
+            data = np.full(shape, offset, dtype=float)
+        data = np.ascontiguousarray(data, dtype=dtype)
+        if filters:
+            arr = h5.create_carray(st, kind, obj=data, filters=filters)
+        else:
+            arr = h5.create_array(st, kind, obj=data)
+        arr.attrs['AXES'] = ','.join(axes).encode()
+
+
+@pytest.fixture
+def multidir_h5(tmp_path):
+    path = tmp_path / 'multidir.h5'
+    with tables.open_file(path, 'w') as h5:
+        for ssname in ('sol000', 'sol001'):
+            ss = h5.create_group('/', ssname, title='solset')
+            ss._v_attrs['h5parm_version'] = '1.0'
+            h5.create_table(ss, 'source', SOURCES, title='Source names and directions')
+            h5.create_table(ss, 'antenna', np.array([(b'CS001', [1., 2., 3.])], dtype=[('name', 'S16'), ('position', '<f4', (3,))]))
+        # dir axis order differs from the source table order
+        add_soltab(h5, h5.root.sol000, 'phase000', ['time', 'freq', 'ant', 'dir', 'pol'], (4, 3, 1, 3, 2), np.float64, ['Dir02', 'Dir00', 'Dir01'])
+        add_soltab(h5, h5.root.sol000, 'amplitude000', ['dir', 'time', 'ant', 'freq'], (3, 4, 1, 3), np.float16, ['Dir01', 'Dir02', 'Dir00'],
+                   filters=tables.Filters(complevel=5, complib='zlib'))
+        add_soltab(h5, h5.root.sol001, 'tec000', ['ant', 'time', 'dir'], (1, 4, 3), np.float32, ['Dir00', 'Dir01', 'Dir02'])
+    return path

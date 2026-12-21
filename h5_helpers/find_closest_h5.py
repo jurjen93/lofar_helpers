@@ -1,225 +1,191 @@
 from argparse import ArgumentParser
 import os
+import re
 import sys
 
 from astropy.coordinates import SkyCoord
+import astropy.units as u
 from casacore.tables import table
 import numpy as np
 import tables
 
 __author__ = "Jurjen de Jong"
 
+OUT_DIR_NAME = b'Dir00'
+SOLTAB_NODES = ('val', 'weight', 'dir')
 
-class FindClosestDir:
+
+def closest_index(source_dirs, coord):
     """
-    Find closest h5 direction in merged h5
+    Index of the source direction closest to coord
+
+    :param source_dirs: (N, 2) array of directions in radians
+    :param coord: (ra, dec) in radians
+    :return: index in source_dirs
     """
-    def __init__(self, h5_in, template_name):
-        os.system(' '.join(['cp', h5_in, template_name]))
-        print(f'Created {template_name}')
 
-        self.name_out = template_name
-        self.h5_in = h5_in
-        T = tables.open_file(h5_in)
-        # get input directions
-        self.dirs = T.root.sol000.source[:]['dir']
-        T.close()
-
-    def make_template(self):
-        """
-        Make template h5 with 1 direction
-        """
-        # open output h5, which will be modified
-        self.h5 = tables.open_file(self.name_out, 'r+')
-
-        # loop over solsets (example: sol000, sol001, ...)
-        for solset in self.h5.root._v_groups.keys():
-            ss = self.h5.root._f_get_child(solset)
-            ss._f_get_child('source')._f_remove()
-            values = np.array([(b'Dir00', [0., 0.])], dtype=[('name', 'S128'), ('dir', '<f4', (2,))])
-            title = 'Source names and directions'
-            self.h5.create_table(ss, 'source', values, title=title)
-
-            # loop over soltabs (example: phase000, amplitude000, ...)
-            for soltab in ss._v_groups.keys():
-                st = ss._f_get_child(soltab)
-                for axes in ['val', 'weight']:
-                    AXES = st._f_get_child(axes).attrs['AXES']
-                    dir_idx = AXES.decode('utf8').split(',').index('dir')
-                    shape = list(st._f_get_child(axes)[:].shape)
-                    shape[dir_idx] = 1
-
-                    # only phases are zeros, others are ones
-                    if 'phase' in soltab and axes != 'weight':
-                        newvals = np.zeros(shape)
-                    elif 'amplitude' in soltab or axes == 'weight':
-                        newvals = np.ones(shape)
-                    else:
-                        newvals = np.zeros(shape)
-
-                    # get correct value type
-                    valtype = str(st._f_get_child(axes).dtype)
-                    if '16' in valtype:
-                        atomtype = tables.Float16Atom()
-                    elif '32' in valtype:
-                        atomtype = tables.Float32Atom()
-                    elif '64' in valtype:
-                        atomtype = tables.Float64Atom()
-                    else:
-                        atomtype = tables.Float64Atom()
-
-                    # create new value/weight table
-                    st._f_get_child(axes)._f_remove()
-                    self.h5.create_array(st, axes, newvals.astype(valtype), atom=atomtype)
-                    st._f_get_child(axes).attrs['AXES'] = AXES
-
-                # modify direction axes
-                st._f_get_child('dir')._f_remove()
-                self.h5.create_array(st, 'dir', np.array([b'Dir00']).astype('|S5'))
-        self.h5.close()
-
-        return self
-
-    def closest_dir(self, coor):
-        """
-        Find closest directions, using the astropy SkyCoord class
-
-        :param coor: coordinate in radian
-        """
-        min_sep, min_sep_idx = 999, 999
-        for n, dir in enumerate(self.dirs):
-            c1 = SkyCoord(dir[0], dir[1], unit='radian', frame='icrs')  # your coords
-            c2 = SkyCoord(coor[0], coor[1], unit='radian', frame='icrs')
-            sep = c1.separation(c2).value
-            if sep < min_sep:
-                min_sep_idx = n
-                min_sep = sep
-
-        # Make sure this function selects a closest direction
-        assert min_sep_idx != 999, "ERROR: coordinate comparison went wrong?! (most likely a bug in h5 or code)"
-        print(f"Closest direction for {coor} is {self.dirs[min_sep_idx]}")
-
-        return min_sep_idx
-
-    def add_closest_values(self, coor, outcoor):
-        """
-        Add closest phase, amplitude, and weights to new output h5
-        """
-        # get closest direction index
-        idx = self.closest_dir(coor)
-
-        # open both input and output tables
-        self.h5_in = tables.open_file(self.h5_in)
-        self.h5_out = tables.open_file(self.name_out, 'r+')
-
-        # loop over solsets (example: sol000, sol001, ...)
-        for solset in self.h5_out.root._v_groups.keys():
-            ss = self.h5_out.root._f_get_child(solset)
-
-            # modify source table
-            ss._f_get_child('source')._f_remove()
-            if outcoor in ['msin', 'directions']:
-                values = np.array([(b'Dir00', coor)],
-                                  dtype=[('name', 'S128'), ('dir', '<f4', (2,))])
-            else:
-                values = np.array([(b'Dir00', self.h5_in.root.sol000.source[:][idx][1])],
-                                  dtype=[('name', 'S128'), ('dir', '<f4', (2,))])
-            title = 'Source names and directions'
-            self.h5_out.create_table(ss, 'source', values, title=title)
-
-            # loop over soltabs (example: phase000, amplitude000, ...)
-            for soltab in ss._v_groups.keys():
-                st = ss._f_get_child(soltab)
-
-                st.dir._f_remove()
-                self.h5_out.create_array(st, 'dir', np.array([b'Dir00'], dtype='|S5'))
-
-                for axes in ['val', 'weight']:
-                    AXES = st._f_get_child(axes).attrs['AXES']
-                    dir_idx = AXES.decode('utf8').split(',').index('dir')
-
-                    # select values corresponding to closest direction index (idx variable)
-                    allvals = self.h5_in.root._f_get_child(solset)._f_get_child(soltab)._f_get_child(axes)[:]
-                    newvals = np.take(allvals, indices=[idx], axis=dir_idx)
-                    del allvals  # save memory
-
-                    # get correct value type
-                    valtype = str(st._f_get_child(axes).dtype)
-                    if '16' in valtype:
-                        atomtype = tables.Float16Atom()
-                    elif '32' in valtype:
-                        atomtype = tables.Float32Atom()
-                    elif '64' in valtype:
-                        atomtype = tables.Float64Atom()
-                    else:
-                        atomtype = tables.Float64Atom()
-
-                    # create new value/weight table
-                    st._f_get_child(axes)._f_remove()
-                    self.h5_out.create_array(st, axes, newvals.astype(valtype), atom=atomtype)
-                    st._f_get_child(axes).attrs['AXES'] = AXES
-        self.h5_in.close()
-        self.h5_out.close()
-        return self
+    sources = SkyCoord(source_dirs[:, 0] * u.rad, source_dirs[:, 1] * u.rad, frame='icrs')
+    target = SkyCoord(coord[0] * u.rad, coord[1] * u.rad, frame='icrs')
+    return int(np.argmin(sources.separation(target).rad))
 
 
-def make_list(arglist):
-    try:
-        return [[float(d) for d in
-                 dir.replace('[', '').replace(']', '').replace('(', '').replace(')', '').replace(' ', '').split(',')]
-                for dir in arglist]
-    except ValueError:
-        sys.exit("ERROR: --directions input invalid\nDo not use any spaces, example input: [0.1,0.2] [1.2,4.1]")
+def copy_attrs(src, dst):
+    """
+    Copy all user attributes from one node to another
+    """
+
+    for name in src._v_attrs._f_list('user'):
+        dst._v_attrs[name] = src._v_attrs[name]
+
+
+def write_array(h5_out, parent, name, data, template):
+    """
+    Write data as a new array, keeping the compression and attributes of template
+    """
+
+    if template.filters.complevel:
+        new = h5_out.create_carray(parent, name, obj=data, filters=template.filters, title=template.title)
+    else:
+        new = h5_out.create_array(parent, name, obj=data, title=template.title)
+    copy_attrs(template, new)
+    return new
+
+
+def single_dir_slice(node, dir_idx):
+    """
+    Read one direction from a val/weight array without loading the other directions
+    """
+
+    axes = node.attrs['AXES']
+    axes = (axes.decode('utf8') if isinstance(axes, bytes) else axes).split(',')
+    slices = [slice(None)] * node.ndim
+    slices[axes.index('dir')] = slice(dir_idx, dir_idx + 1)
+    return node[tuple(slices)]
+
+
+def write_soltab(h5_out, st_in, ss_out, source_name):
+    """
+    Copy a soltab, keeping only the direction named source_name
+    """
+
+    st_out = h5_out.create_group(ss_out, st_in._v_name, title=st_in._v_title)
+    copy_attrs(st_in, st_out)
+
+    for child in st_in._f_iter_nodes():
+        if 'dir' not in st_in or child._v_name not in SOLTAB_NODES:
+            child._f_copy(st_out, recursive=True)
+
+    if 'dir' not in st_in:
+        return
+
+    dir_names = list(st_in.dir[:])
+    if source_name not in dir_names:
+        raise ValueError(f'{st_in._v_pathname}: direction {source_name!r} not in dir axis {dir_names}')
+    dir_idx = dir_names.index(source_name)
+
+    for name in ('val', 'weight'):
+        node = st_in._f_get_child(name)
+        write_array(h5_out, st_out, name, single_dir_slice(node, dir_idx), node)
+    write_array(h5_out, st_out, 'dir', np.array([OUT_DIR_NAME], dtype=st_in.dir.dtype), st_in.dir)
+
+
+def write_solset(h5_out, ss_in, source_idx, coord=None):
+    """
+    Copy a solset to h5_out, keeping only one direction (named Dir00 in the output)
+
+    :param h5_out: open output h5parm (tables.File)
+    :param ss_in: input solset (tables.Group)
+    :param source_idx: row in ss_in's source table of the direction to keep
+    :param coord: (ra, dec) in radians for the output source table, default the coordinates of that direction
+    """
+
+    ss_out = h5_out.create_group('/', ss_in._v_name, title=ss_in._v_title)
+    copy_attrs(ss_in, ss_out)
+
+    for child in ss_in._f_iter_nodes():
+        if child._v_name != 'source' and not isinstance(child, tables.Group):
+            child._f_copy(ss_out, recursive=True)
+
+    sources = ss_in.source[:]
+    source = sources[source_idx:source_idx + 1].copy()
+    source['name'] = OUT_DIR_NAME
+    if coord is not None:
+        source['dir'] = coord
+    new_source = h5_out.create_table(ss_out, 'source', source, title=ss_in.source.title)
+    copy_attrs(ss_in.source, new_source)
+
+    for st_in in ss_in._v_groups.values():
+        write_soltab(h5_out, st_in, ss_out, sources['name'][source_idx])
+    return ss_out
+
+
+def write_closest_h5(h5_in, h5_out_name, coord, outcoor='h5_in'):
+    """
+    Write a single-direction h5parm with the solutions of the direction in h5_in closest to coord
+
+    :param h5_in: open input h5parm (tables.File)
+    :param h5_out_name: output h5parm path
+    :param coord: (ra, dec) in radians
+    :param outcoor: use coordinates from h5_in, or from the target (msin/directions), in the output source table
+    """
+
+    with tables.open_file(h5_out_name, 'w') as h5_out:
+        copy_attrs(h5_in.root, h5_out.root)
+
+        for ss_in in h5_in.root._v_groups.values():
+            sources = ss_in.source[:]
+            idx = closest_index(sources['dir'].astype(np.float64), coord)
+            print(f'{h5_out_name} ({ss_in._v_name}): closest direction to {list(coord)} '
+                  f'is {sources["name"][idx].decode()} {sources["dir"][idx].tolist()}')
+            write_solset(h5_out, ss_in, idx, coord if outcoor in ('msin', 'directions') else None)
+
+
+def parse_directions(arglist):
+    """
+    Parse directions such as '[0.1,0.2] [1.2,4.1]' or '0.1 0.2 1.2 4.1' into (ra, dec) pairs
+    """
+
+    values = [float(v) for v in re.findall(r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?', ' '.join(arglist))]
+    if not values or len(values) % 2:
+        sys.exit(f'ERROR: --directions needs (ra, dec) pairs in radians, got: {" ".join(arglist)}')
+    return [values[i:i + 2] for i in range(0, len(values), 2)]
 
 
 def get_dir_from_ms(msin):
     """
-    Get phase direction from measurement set
+    Get phase centre (radians) of the first field of each measurement set
     """
 
     output = []
-
     for ms in msin:
-        with table(ms+"::FIELD") as t:
-            output.append(list(t.getcol("PHASE_DIR").squeeze()))
+        with table(ms + "::FIELD", ack=False) as t:
+            output.append(list(t.getcol("PHASE_DIR")[0, 0]))
     return output
 
 
 def parse_args():
-    """
-    Command line argument parser
-
-    :return: parsed arguments
-    """
-
-    parser = ArgumentParser(description='Returns a h5parm which corresponds to the nearest direction from a multi-direction h5parm.')
+    parser = ArgumentParser(description='Make single-direction h5parms from the nearest directions in a multi-direction h5parm.')
     parser.add_argument('--h5_in', help='Input h5parm', required=True)
-    parser.add_argument('--msin', help='MS to get phase center from', nargs="+")
-    parser.add_argument('--directions', nargs='+', help='Directions to find the closest h5_in direction to (Example: (0.1, 0.2) (1.2, 3.1) (3.5, 1.2)', default=None)
-    parser.add_argument('--outcoor', help='Output coordinates from msin, directions, h5_in (only touch this if you know what you are doing)', type=str, default='h5_in')
-
+    parser.add_argument('--msin', help='MS(s) to get phase centre from', nargs="+")
+    parser.add_argument('--directions', nargs='+', help='Target (ra, dec) pairs in radians, e.g. [0.1,0.2] [1.2,3.1]')
+    parser.add_argument('--outcoor', choices=['h5_in', 'msin', 'directions'], default='h5_in', help='Source coordinates for output')
+    parser.add_argument('--outdir', default='output_h5s', help='Output folder')
     return parser.parse_args()
 
 
 def main():
-    """Main function"""
-
     args = parse_args()
-    inputh5 = args.h5_in
     if args.directions is not None:
-        dirs = make_list(args.directions)
+        dirs = parse_directions(args.directions)
     elif args.msin is not None:
         dirs = get_dir_from_ms(args.msin)
     else:
         sys.exit('ERROR: give --msin or --directions')
 
-    os.system('mkdir output_h5s')
-    print('Make folder --> output_h5s')
-
-    for n, dir in enumerate(dirs):
-        T = FindClosestDir(inputh5, f'output_h5s/source_{n}.h5')
-        T.make_template()
-        T.add_closest_values(dir, args.outcoor)
+    os.makedirs(args.outdir, exist_ok=True)
+    with tables.open_file(args.h5_in) as h5_in:
+        for n, coord in enumerate(dirs):
+            write_closest_h5(h5_in, os.path.join(args.outdir, f'source_{n}.h5'), coord, args.outcoor)
 
 
 if __name__ == '__main__':

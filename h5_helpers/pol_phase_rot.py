@@ -1,5 +1,5 @@
 from argparse import ArgumentParser
-import os
+import shutil
 
 import numpy as np
 from scipy.constants import speed_of_light
@@ -25,7 +25,13 @@ class PhaseRotate:
     """
 
     def __init__(self, name_in, name_out, freqs=None):
-        os.system(' '.join(['cp', name_in, name_out]))
+        """
+        :param name_in: input h5parm (from which to take the frequencies, antennas and directions)
+        :param name_out: output h5parm
+        :param freqs: frequencies in Hz (default: from name_in)
+        """
+
+        shutil.copyfile(name_in, name_out)
         self.h5 = tables.open_file(name_out, 'r+')
         self.axes = ['time', 'freq', 'ant', 'dir', 'pol']
         if freqs is not None:
@@ -44,14 +50,15 @@ class PhaseRotate:
 
         :param st: soltab
         :param new_val: new values
-        :param array: array name (val, weight, pol, dir, or freq)
+        :param arrayname: array name (val, weight, pol, dir, or freq)
         """
-        try:
+        if arrayname in st:
             valtype = str(st._f_get_child(arrayname).dtype)
             st._f_get_child(arrayname)._f_remove()
-        except:
-            if 'pol' in arrayname:
-                valtype = '|S2'
+        elif arrayname == 'pol':
+            valtype = '|S2'
+        else:
+            valtype = str(new_val.dtype)
         if 'float' in str(valtype):
             if '16' in valtype:
                 atomtype = tables.Float16Atom()
@@ -73,7 +80,7 @@ class PhaseRotate:
         """
         Make template h5
 
-        :param shape: shape of values and weights solution table
+        :param shape: shape of values and weights solution table (default: (1, freq, ant, dir, 4))
         :param polrot: make rotation matrix to align polarization
         """
 
@@ -84,9 +91,8 @@ class PhaseRotate:
             for soltab in ss._v_groups.keys():
                 st = ss._f_get_child(soltab)
 
-                if shape is None and polrot is None:
-                    shape = st.val[:].shape
-                if polrot is not None:
+                # the template has 1 time and 4 polarizations, so the values must match those axes
+                if shape is None or polrot is not None:
                     shape = (1, len(self.freqs), len(self.ant), len(self.dir), 4)
 
                 if 'phase' in soltab:
@@ -104,6 +110,7 @@ class PhaseRotate:
                 self.update_array(st, self.time, 'time')
                 self.update_array(st, np.array(['XX', 'XY', 'YX', 'YY']), 'pol')
                 self.update_array(st, self.freqs, 'freq')
+                self.update_array(st, self.dir, 'dir')
 
             if not amplitudedone:
                 pass
@@ -127,6 +134,9 @@ class PhaseRotate:
               '%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%'
               + circ2lin_math +
               '%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%')
+
+        if 'amplitude000' not in self.h5.root.sol000 or 'phase000' not in self.h5.root.sol000:
+            raise ValueError('circ2lin needs sol000/phase000 and sol000/amplitude000 in the input h5parm')
 
         G = self.h5.root.sol000.amplitude000.val[:] * np.exp(self.h5.root.sol000.phase000.val[:] * 1j)
 
@@ -163,7 +173,7 @@ class PhaseRotate:
         return G_new
 
     def rotate(self, intercept, rotation_measure):
-        """
+        r"""
         Rotate angle by the following matrix:
          /e^(i*rho)  0 \
         |              |
@@ -187,9 +197,8 @@ class PhaseRotate:
             for soltab in ss._v_groups.keys():
                 if 'phase' in soltab:
                     phaseval = ss._f_get_child(soltab).val[:]
-                    # same phaserot for all antennas
-                    for ant_idx in range(phaseval.shape[2]):
-                        phaseval[0, :, ant_idx, 0, 0] += phaserot
+                    # same phaserot for all antennas and directions, on the first polarization
+                    phaseval[0, :, :, :, 0] += phaserot[:, np.newaxis, np.newaxis]
                     self.update_array(ss._f_get_child(soltab), phaseval, 'val')
         print("########################")
 
@@ -199,30 +208,25 @@ class PhaseRotate:
 
 
 def parse_args():
-    """
-    Command line argument parser
-
-    :return: parsed arguments
-    """
-    parser = ArgumentParser()
-    parser.add_argument('--h5_in', type=str, help='input h5 (from which to extract the frequencies and antennas)',
-                        required=True)
-    parser.add_argument('--h5_out', type=str, help='output name (output solution file)', required=True)
-    parser.add_argument('--intercept', type=float, help='intercept for rotation angle')
-    parser.add_argument('--RM', type=float, help='rotation measure')
+    parser = ArgumentParser(description='Make a template h5parm, or a phase rotation h5parm to align polarization between observations.')
+    parser.add_argument('--h5_in', type=str, help='Input h5parm (gives frequencies, antennas and directions)', required=True)
+    parser.add_argument('--h5_out', type=str, help='Output h5parm', required=True)
+    parser.add_argument('--intercept', type=float, help='Intercept of rotation angle in radians')
+    parser.add_argument('--RM', type=float, default=0.0, help='Rotation measure in rad/m^2')
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
     phaserot = PhaseRotate(args.h5_in, args.h5_out)
-    if args.intercept is None:
-        phaserot.make_template()
-    else:
-        phaserot.make_template(polrot=True)
-        phaserot.rotate(intercept=args.intercept, rotation_measure=args.RM)
-
-    phaserot.h5.close()
+    try:
+        if args.intercept is None:
+            phaserot.make_template()
+        else:
+            phaserot.make_template(polrot=True)
+            phaserot.rotate(intercept=args.intercept, rotation_measure=args.RM)
+    finally:
+        phaserot.h5.close()
 
 
 if __name__ == '__main__':

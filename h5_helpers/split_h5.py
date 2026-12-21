@@ -1,88 +1,43 @@
-"""
-Split out multi-dir h5
-"""
-
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from os import system as commandline
-import shutil
 
 import numpy as np
 import tables
+
+try:
+    from h5_helpers.find_closest_h5 import copy_attrs, write_solset
+except ImportError:
+    from find_closest_h5 import copy_attrs, write_solset
 
 __author__ = "Jurjen de Jong"
 
 
 def split_h5_idx(multi_dir_h5, h5_out_name, idx):
     """
-    Split h5 for specific index
+    Write one direction of a multi-direction h5parm to a single-direction h5parm
 
     :param multi_dir_h5: h5parm with multiple directions
     :param h5_out_name: h5parm output name
-    :param idx: index of direction to split
+    :param idx: index of direction in the sol000 source table
     """
 
-    shutil.copy(multi_dir_h5, h5_out_name+'.tmp')  # Make a separate copy for each direction
+    with tables.open_file(multi_dir_h5, 'r') as h5_in, tables.open_file(h5_out_name, 'w') as h5_out:
+        copy_attrs(h5_in.root, h5_out.root)
+        source = h5_in.root.sol000.source[idx]
+        name, coord = source['name'], source['dir']
 
-    try:
-        # open both input and output h5parms
-        with tables.open_file(multi_dir_h5, 'r') as h5_in, tables.open_file(h5_out_name+'.tmp', 'r+') as h5_out:
-
-            # iterate over solution sets (e.g., sol000, sol001, etc.)
-            for solset in h5_out.root._v_groups.keys():
-                ss = h5_out.root._f_get_child(solset)
-
-                # remove original 'source' table in the output file if it exists
-                if 'source' in ss:
-                    ss._f_get_child('source')._f_remove()
-
-                # create a new 'source' table with the specified direction index
-                values = np.array([(b'Dir00', h5_in.root.sol000.source[:][idx][1])],
-                                  dtype=[('name', 'S128'), ('dir', '<f4', (2,))])
-                h5_out.create_table(ss, 'source', values, title='Source names and directions')
-
-                # iterate over solution tables (e.g., phase000, amplitude000, etc.)
-                for soltab in ss._v_groups.keys():
-                    st = ss._f_get_child(soltab)
-
-                    # create new .dir array
-                    st.dir._f_remove()
-                    h5_out.create_array(st, 'dir', np.array([b'Dir00'], dtype='|S5'))
-
-                    # process the 'val' and 'weight' datasets
-                    for axes in ['val', 'weight']:
-                        st_axes = st._f_get_child(axes)
-                        AXES = st_axes.attrs['AXES']
-                        dir_idx = AXES.decode('utf8').split(',').index('dir')
-
-                        # extract values for the specified direction index
-                        allvals = h5_in.root._f_get_child(solset)._f_get_child(soltab)._f_get_child(axes)[:]
-                        newvals = np.take(allvals, indices=[idx], axis=dir_idx)
-                        del allvals  # Free memory
-
-                        # map the data type to the corresponding atom type
-                        dtype_map = {
-                            'float16': tables.Float16Atom,
-                            'float32': tables.Float32Atom,
-                            'float64': tables.Float64Atom,
-                        }
-                        valtype = str(st_axes.dtype)
-                        atomtype = dtype_map.get(valtype, tables.Float64Atom)()
-
-                        # remove the old dataset and create a new one with the selected values
-                        st_axes._f_remove()
-                        h5_out.create_array(st, axes, newvals.astype(valtype), atom=atomtype)
-                        st._f_get_child(axes).attrs['AXES'] = AXES
-
-        print(f'Repack {h5_out_name}')
-        commandline(f'h5repack {h5_out_name}.tmp {h5_out_name} && rm {h5_out_name}.tmp')
-
-    except Exception as e:
-        print(f"An error occurred: {e}")
-        raise
+        # select the same direction by name in every solset
+        for ss_in in h5_in.root._v_groups.values():
+            match = np.flatnonzero(ss_in.source[:]['name'] == name)
+            if len(match) == 0:
+                raise ValueError(f'{ss_in._v_pathname}: direction {name!r} not in source table')
+            write_solset(h5_out, ss_in, int(match[0]), coord)
 
 
 def process_direction(multi_dir_h5, n, dir_name):
-    """Helper function to process each direction split."""
+    """
+    Split direction n of multi_dir_h5 to <dir_name>.h5 in the working directory
+    """
+
     dir_str = dir_name.decode('utf8')
     print(f"Splitting {dir_str}")
     split_h5_idx(multi_dir_h5, f"{dir_str}.h5", n)
@@ -91,7 +46,7 @@ def process_direction(multi_dir_h5, n, dir_name):
 
 def split_multidir(multi_dir_h5):
     """
-    Split all directions from the multi directional h5parm file.
+    Split all directions from the multi directional h5parm file into <dir_name>.h5 files in the working directory.
 
     :param multi_dir_h5: h5parm containing multiple directions.
     """
@@ -101,12 +56,17 @@ def split_multidir(multi_dir_h5):
         dirs = h5.root.sol000.source[:]['name']
 
     # ProcessPoolExecutor to run the splits concurrently
+    failed = []
     with ProcessPoolExecutor() as executor:
-        futures = [executor.submit(process_direction, multi_dir_h5, n, dir) for n, dir in enumerate(dirs)]
+        futures = {executor.submit(process_direction, multi_dir_h5, n, dir): dir for n, dir in enumerate(dirs)}
 
-        # wait for all threads to complete and handle exceptions
+        # wait for all directions to complete and collect failures
         for future in as_completed(futures):
             try:
                 future.result()
             except Exception as exc:
-                print(f"An error occurred while processing a direction: {exc}")
+                print(f"An error occurred while processing {futures[future].decode('utf8')}: {exc}")
+                failed.append(futures[future].decode('utf8'))
+
+    if failed:
+        raise RuntimeError(f'Splitting failed for directions: {", ".join(failed)}')

@@ -1,6 +1,8 @@
 from argparse import ArgumentParser
 import ast
 import os
+import shutil
+import subprocess
 
 import numpy as np
 import tables
@@ -8,21 +10,46 @@ import tables
 __author__ = "Jurjen de Jong"
 
 
+def soltab_type(st):
+    """
+    Soltab type (phase, amplitude, ...) from its TITLE, falling back to the soltab name
+    """
+
+    return st._v_title or st._v_name
+
+
+def repack(h5_tmp, h5_out):
+    """
+    Repack h5_tmp into h5_out to free the space of removed nodes, then remove h5_tmp
+    """
+
+    if shutil.which('h5repack'):
+        cmd = ['h5repack', h5_tmp, h5_out]
+    elif shutil.which('ptrepack'):
+        cmd = ['ptrepack', '--overwrite', f'{h5_tmp}:/', f'{h5_out}:/']
+    else:
+        print('WARNING: h5repack and ptrepack not found, output is not repacked')
+        shutil.move(h5_tmp, h5_out)
+        return
+    subprocess.run(cmd, check=True)
+    os.remove(h5_tmp)
+
+
 class Template:
     """
-    Find closest h5 direction in merged h5
+    Make a template h5parm with one direction and default solutions (phase 0, amplitude 1, weight 1)
     """
     def __init__(self, h5_in, template_name):
 
-        os.system(' '.join(['cp', h5_in, template_name+'.tmp']))
-
-        print(f'Created {template_name}')
-
+        shutil.copyfile(h5_in, template_name + '.tmp')
+        self.template_name = template_name
         self.name_out = template_name+'.tmp'
 
-    def make_template(self, coord = [0., 0.]):
+    def make_template(self, coord=(0., 0.)):
         """
         Make template h5 with 1 direction
+
+        :param coord: (ra, dec) in radians for the output source table
         """
         # open output h5, which will be modified
         with tables.open_file(self.name_out, 'r+') as self.h5:
@@ -37,53 +64,49 @@ class Template:
 
                 # loop over soltabs (example: phase000, amplitude000, ...)
                 for soltab in ss._v_groups.keys():
+                    st = ss._f_get_child(soltab)
+                    st_type = soltab_type(st)
 
-                    if 'phase' in soltab or 'amplitude' in soltab:
-                        st = ss._f_get_child(soltab)
+                    if 'phase' in st_type or 'amplitude' in st_type:
                         for axes in ['val', 'weight']:
-                            AXES = st._f_get_child(axes).attrs['AXES']
-                            dir_idx = AXES.decode('utf8').split(',').index('dir')
-                            shape = list(st._f_get_child(axes)[:].shape)
-                            shape[dir_idx] = 1
+                            node = st._f_get_child(axes)
+                            AXES = node.attrs['AXES']
+                            axes_names = (AXES.decode('utf8') if isinstance(AXES, bytes) else AXES).split(',')
+                            shape = list(node.shape)
+                            if 'dir' in axes_names:
+                                shape[axes_names.index('dir')] = 1
 
                             # only phases are zeros, others are ones
-                            if 'phase' in soltab and axes != 'weight':
-                                newvals = np.zeros(shape)
-                            elif 'amplitude' in soltab or axes == 'weight':
-                                newvals = np.ones(shape)
+                            if 'phase' in st_type and axes != 'weight':
+                                newvals = np.zeros(shape, dtype=node.dtype)
                             else:
-                                newvals = np.zeros(shape)
+                                newvals = np.ones(shape, dtype=node.dtype)
 
-                            # get correct value type
-                            valtype = str(st._f_get_child(axes).dtype)
-                            if '16' in valtype:
-                                atomtype = tables.Float16Atom()
-                            elif '32' in valtype:
-                                atomtype = tables.Float32Atom()
-                            elif '64' in valtype:
-                                atomtype = tables.Float64Atom()
-                            else:
-                                atomtype = tables.Float64Atom()
-
-                            # create new value/weight table
-                            st._f_get_child(axes)._f_remove()
-                            self.h5.create_array(st, axes, newvals.astype(valtype), atom=atomtype)
-                            st._f_get_child(axes).attrs['AXES'] = AXES
+                            # create new value/weight table, keeping its attributes
+                            attrs = {k: node.attrs[k] for k in node.attrs._f_list('user')}
+                            node._f_remove()
+                            new_node = self.h5.create_array(st, axes, newvals)
+                            for k, v in attrs.items():
+                                new_node.attrs[k] = v
 
                         # modify direction axes
-                        st._f_get_child('dir')._f_remove()
-                        self.h5.create_array(st, 'dir', np.array([b'Dir00']).astype('|S5'))
+                        if 'dir' in st:
+                            st._f_get_child('dir')._f_remove()
+                            self.h5.create_array(st, 'dir', np.array([b'Dir00']).astype('|S5'))
                     else:
                         print(f"WARNING: {soltab} to template? --> Script is not advanced enough to add {soltab} to template")
 
-        print(f'Repack {self.name_out} -> {self.name_out.replace(".tmp","")}')
-        os.system(f'h5repack {self.name_out} {self.name_out.replace(".tmp","")} && rm {self.name_out}')
+        print(f'Repack {self.name_out} -> {self.template_name}')
+        repack(self.name_out, self.template_name)
+        print(f'Created {self.template_name}')
 
         return self
 
 
 def parse_float_list(string):
-    # Remove the square brackets and split the string by commas
+    """
+    Parse '[1.2,3.1]' or '1.2,3.1' into a list of floats, or '[[...], ...]' into nested lists
+    """
 
     if '[[' in string:
         return ast.literal_eval(string)
@@ -94,23 +117,15 @@ def parse_float_list(string):
 
 
 def parse_args():
-    """
-    Command line argument parser
-
-    :return: parsed arguments
-    """
-
     parser = ArgumentParser(description="Make template h5parm with one direction based on existing h5parm.")
     parser.add_argument('--h5_in', help='Input h5parm', required=True)
     parser.add_argument('--h5_out', help='Output h5parm', required=True)
-    parser.add_argument('--outcoor', help='Output coordinates, example: [1.2,3.1]', type=str)
+    parser.add_argument('--outcoor', help='Output (ra, dec) in radians, example: [1.2,3.1]', type=str)
 
     return parser.parse_args()
 
 
 def main():
-    """Main function"""
-
     args = parse_args()
 
     if args.outcoor is not None:
