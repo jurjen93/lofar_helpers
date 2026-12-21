@@ -3,8 +3,10 @@
 ## LOFAR helper scripts
 
 These scripts were developed for reducing LOFAR data in the following peer-reviewed publications:
-- Study of the bridge between galaxy clusters A399 and A401 (de Jong et al. 2022): https://arxiv.org/abs/2209.13930
-- Improvements for the LOFAR-VLBI pipeline (de Jong et al. 2025): https://arxiv.org/pdf/2508.12115
+- Study of the bridge between galaxy clusters A399 and A401 (de Jong et al. 2022):\
+https://arxiv.org/abs/2209.13930
+- Improvements for the LOFAR-VLBI pipeline (de Jong et al. 2025):\
+https://arxiv.org/pdf/2508.12115
 
 Some of these scripts have been integrated in PILOT: https://github.com/LOFAR-VLBI/pilot 
 

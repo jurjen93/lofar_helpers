@@ -1,34 +1,33 @@
+import sys
+
 import numpy as np
 import tables
-import sys
 
 __author__ = "Jurjen de Jong"
 
 
-def overwrite_table(h5, table, new_arr):
+def overwrite_table(h5, table, new_arr, solset='sol000'):
     """
     Overwrite h5 source or antenna table
 
-    :param h5: h5parm table
+    :param h5: h5parm file name
     :param table: table name (antenna or source)
-    :param new_arr: new values
+    :param new_arr: new rows, e.g. [(b'Dir00', [ra, dec])] or [(b'CS001HBA0', [x, y, z])]
+    :param solset: solset name
     """
 
-    T = tables.open_file(h5, 'r+')
+    TABLE_FORMATS = {
+        'source': ([('name', 'S128'), ('dir', '<f4', (2,))], 'Source names and directions'),
+        'antenna': ([('name', 'S16'), ('position', '<f4', (3,))], 'Antenna names and positions'),
+    }
 
-    ss = T.root._f_get_child('sol000')
-    ss._f_get_child(table)._f_remove()
-    if table == 'source':
-        values = np.array(new_arr, dtype=[('name', 'S128'), ('dir', '<f4', (2,))])
-        title = 'Source names and directions'
-    elif table == 'antenna':
-        title = 'Antenna names and positions'
-        values = np.array(new_arr, dtype=[('name', 'S16'), ('position', '<f4', (3,))])
-    else:
+    if table not in TABLE_FORMATS:
         sys.exit('ERROR: table needs to be source or antenna')
+    dtype, title = TABLE_FORMATS[table]
+    values = np.array(new_arr, dtype=dtype)
 
-    T.create_table(ss, table, values, title=title)
-
-    T.close()
-
-    return
+    with tables.open_file(h5, 'r+') as T:
+        ss = T.root._f_get_child(solset)
+        if table in ss:
+            ss._f_get_child(table)._f_remove()
+        T.create_table(ss, table, values, title=title)

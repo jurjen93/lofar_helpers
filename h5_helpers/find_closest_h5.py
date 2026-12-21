@@ -89,6 +89,36 @@ def write_soltab(h5_out, st_in, ss_out, source_name):
     write_array(h5_out, st_out, 'dir', np.array([OUT_DIR_NAME], dtype=st_in.dir.dtype), st_in.dir)
 
 
+def write_solset(h5_out, ss_in, source_idx, coord=None):
+    """
+    Copy a solset to h5_out, keeping only one direction (named Dir00 in the output)
+
+    :param h5_out: open output h5parm (tables.File)
+    :param ss_in: input solset (tables.Group)
+    :param source_idx: row in ss_in's source table of the direction to keep
+    :param coord: (ra, dec) in radians for the output source table, default the coordinates of that direction
+    """
+
+    ss_out = h5_out.create_group('/', ss_in._v_name, title=ss_in._v_title)
+    copy_attrs(ss_in, ss_out)
+
+    for child in ss_in._f_iter_nodes():
+        if child._v_name != 'source' and not isinstance(child, tables.Group):
+            child._f_copy(ss_out, recursive=True)
+
+    sources = ss_in.source[:]
+    source = sources[source_idx:source_idx + 1].copy()
+    source['name'] = OUT_DIR_NAME
+    if coord is not None:
+        source['dir'] = coord
+    new_source = h5_out.create_table(ss_out, 'source', source, title=ss_in.source.title)
+    copy_attrs(ss_in.source, new_source)
+
+    for st_in in ss_in._v_groups.values():
+        write_soltab(h5_out, st_in, ss_out, sources['name'][source_idx])
+    return ss_out
+
+
 def write_closest_h5(h5_in, h5_out_name, coord, outcoor='h5_in'):
     """
     Write a single-direction h5parm with the solutions of the direction in h5_in closest to coord
@@ -103,27 +133,11 @@ def write_closest_h5(h5_in, h5_out_name, coord, outcoor='h5_in'):
         copy_attrs(h5_in.root, h5_out.root)
 
         for ss_in in h5_in.root._v_groups.values():
-            ss_out = h5_out.create_group('/', ss_in._v_name, title=ss_in._v_title)
-            copy_attrs(ss_in, ss_out)
-
-            for child in ss_in._f_iter_nodes():
-                if child._v_name != 'source' and not isinstance(child, tables.Group):
-                    child._f_copy(ss_out, recursive=True)
-
             sources = ss_in.source[:]
             idx = closest_index(sources['dir'].astype(np.float64), coord)
-            source = sources[idx:idx + 1].copy()
             print(f'{h5_out_name} ({ss_in._v_name}): closest direction to {list(coord)} '
-                  f'is {source["name"][0].decode()} {source["dir"][0].tolist()}')
-
-            source['name'] = OUT_DIR_NAME
-            if outcoor in ('msin', 'directions'):
-                source['dir'] = coord
-            new_source = h5_out.create_table(ss_out, 'source', source, title=ss_in.source.title)
-            copy_attrs(ss_in.source, new_source)
-
-            for st_in in ss_in._v_groups.values():
-                write_soltab(h5_out, st_in, ss_out, sources['name'][idx])
+                  f'is {sources["name"][idx].decode()} {sources["dir"][idx].tolist()}')
+            write_solset(h5_out, ss_in, idx, coord if outcoor in ('msin', 'directions') else None)
 
 
 def parse_directions(arglist):

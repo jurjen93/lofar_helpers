@@ -4,45 +4,8 @@ import numpy as np
 import pytest
 import tables
 
+from conftest import SOURCE_DTYPE, SOURCES, add_soltab
 from h5_helpers.find_closest_h5 import closest_index, main, parse_directions, write_closest_h5
-
-SOURCE_DTYPE = [('name', 'S128'), ('dir', '<f4', (2,))]
-SOURCES = np.array([(b'Dir00', [0.10, 1.00]), (b'Dir01', [0.20, 1.05]), (b'Dir02', [6.25, 1.10])], dtype=SOURCE_DTYPE)
-
-
-def add_soltab(h5, ss, name, axes, shape, dtype, dir_order, filters=None):
-    st = h5.create_group(ss, name, title=name.rstrip('0123456789'))
-    for ax, n in zip(axes, shape):
-        values = np.array(dir_order, dtype='S128') if ax == 'dir' else np.arange(n, dtype=float)
-        h5.create_array(st, ax, values)
-    dir_axis = axes.index('dir')
-    for kind, offset in (('val', 0), ('weight', 100)):
-        # value encodes the direction name, so the selected direction can be checked
-        dir_values = np.array([int(d[-2:]) for d in dir_order], dtype=float) + offset
-        data = np.broadcast_to(np.expand_dims(dir_values, [i for i in range(len(axes)) if i != dir_axis]), shape)
-        data = np.ascontiguousarray(data, dtype=dtype)
-        if filters:
-            arr = h5.create_carray(st, kind, obj=data, filters=filters)
-        else:
-            arr = h5.create_array(st, kind, obj=data)
-        arr.attrs['AXES'] = ','.join(axes).encode()
-
-
-@pytest.fixture
-def multidir_h5(tmp_path):
-    path = tmp_path / 'multidir.h5'
-    with tables.open_file(path, 'w') as h5:
-        for ssname in ('sol000', 'sol001'):
-            ss = h5.create_group('/', ssname, title='solset')
-            ss._v_attrs['h5parm_version'] = '1.0'
-            h5.create_table(ss, 'source', SOURCES, title='Source names and directions')
-            h5.create_table(ss, 'antenna', np.array([(b'CS001', [1., 2., 3.])], dtype=[('name', 'S16'), ('position', '<f4', (3,))]))
-        # dir axis order differs from the source table order
-        add_soltab(h5, h5.root.sol000, 'phase000', ['time', 'freq', 'ant', 'dir', 'pol'], (4, 3, 1, 3, 2), np.float64, ['Dir02', 'Dir00', 'Dir01'])
-        add_soltab(h5, h5.root.sol000, 'amplitude000', ['dir', 'time', 'ant', 'freq'], (3, 4, 1, 3), np.float16, ['Dir01', 'Dir02', 'Dir00'],
-                   filters=tables.Filters(complevel=5, complib='zlib'))
-        add_soltab(h5, h5.root.sol001, 'tec000', ['ant', 'time', 'dir'], (1, 4, 3), np.float32, ['Dir00', 'Dir01', 'Dir02'])
-    return path
 
 
 @pytest.mark.parametrize('coord, expected', [([0.11, 1.0], 'Dir00'), ([0.19, 1.04], 'Dir01'), ([-0.03, 1.1], 'Dir02')])
